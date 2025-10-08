@@ -1,0 +1,15 @@
+nft:
+  table: filter
+  family: ip
+  set: customer_hosts
+
+refreshinterval: 5m
+
+entries:
+  - name: VIP customer 42
+    hostname:
+      - client1.example.com
+  - name: VPN partnersite
+    hostname:
+      - vpn-west.partner.net
+      - vpn-east.partner.net

@@ -21,16 +21,22 @@ type Config struct {
 		Set    string
 	}
 	Refreshinterval time.Duration
-	Hostnames       []string
+	Entries         []HostConfig `mapstructure:"entries"`
+}
+
+type HostConfig struct {
+	Name      string   `mapstructure:"name"`
+	Hostnames []string `mapstructure:"hostname"`
 }
 
 type HostIP struct {
+	Name     string
 	Hostname string
 	IP       net.IP
 }
 
 var (
-	lastHostnames []string
+	lastHostnames []HostConfig
 	lastHostIPs   []HostIP
 	cfgLock       sync.RWMutex
 	currentCfg    *Config
@@ -67,19 +73,22 @@ func main() {
 		processConfig(newCfg)
 	})
 
+	if currentCfg.Refreshinterval <= 0 {
+		log.Fatalf("No refresh interval set")
+	}
 	log.Printf("Performing DNS refresh at %s interval\n", currentCfg.Refreshinterval)
 
-	ticker := time.NewTicker(currentCfg.Refreshinterval)
 	for {
-		for range ticker.C {
-			cfgLock.RLock()
-			cfg := currentCfg
-			cfgLock.RUnlock()
-			if cfg != nil {
-				log.Printf("Performing periodic DNS refresh")
-				processConfig(cfg)
-			}
+		cfgLock.RLock()
+		cfg := currentCfg
+		cfgLock.RUnlock()
+
+		if cfg != nil {
+			log.Printf("Performing periodic DNS refresh")
+			processConfig(cfg)
 		}
+
+		time.Sleep(currentCfg.Refreshinterval)
 	}
 }
 
@@ -97,15 +106,15 @@ func loadConfig(path string) (*Config, error) {
 
 // processConfig processes the given configuration, resolving hostnames and updating nftables as needed.
 func processConfig(cfg *Config) {
-	for _, h := range cfg.Hostnames {
-		if !slices.Contains(lastHostnames, h) {
-			log.Printf("new hostname detected in config: %s", h)
+	for _, h := range cfg.Entries {
+		if !containsHostEntry(lastHostnames, h) {
+			log.Printf("New hostname detected in config: %s %s", h.Name, h.Hostnames)
 		}
 	}
-	lastHostnames = slices.Clone(cfg.Hostnames)
+	lastHostnames = slices.Clone(cfg.Entries)
 
-	hostIPs := resolveHostnames(cfg.Hostnames)
-	log.Printf("Resolved %d IPs for %d hostnames", len(hostIPs), len(cfg.Hostnames))
+	hostIPs := resolveHostnames(cfg.Entries)
+	log.Printf("Resolved %d IPs for %d hostnames", len(hostIPs), len(cfg.Entries))
 
 	added, removed := diffHostIPs(lastHostIPs, hostIPs)
 	if len(added) == 0 && len(removed) == 0 {
@@ -146,10 +155,10 @@ func updateNFTSet(cfg *Config, hostIPs []HostIP) error {
 
 	added, removed := diffHostIPs(lastHostIPs, hostIPs)
 	for _, h := range added {
-		log.Printf("adding IP %s for hostname %s", h.IP, h.Hostname)
+		log.Printf("Adding IP %s for hostname %s", h.IP, h.Hostname)
 	}
 	for _, h := range removed {
-		log.Printf("removing IP %s for hostname %s", h.IP, h.Hostname)
+		log.Printf("Removing IP %s for hostname %s", h.IP, h.Hostname)
 	}
 
 	if len(added) == 0 && len(removed) == 0 {
@@ -159,7 +168,7 @@ func updateNFTSet(cfg *Config, hostIPs []HostIP) error {
 	// Delete old elements, then add new
 	if len(lastHostIPs) > 0 {
 		if err := conn.SetDeleteElements(set, makeSetElements(lastHostIPs)); err != nil {
-			log.Printf("warning: failed to delete old elements: %v", err)
+			log.Printf("Warning: failed to delete old elements: %v", err)
 		}
 	}
 	if err := conn.SetAddElements(set, makeSetElements(hostIPs)); err != nil {
@@ -173,28 +182,40 @@ func updateNFTSet(cfg *Config, hostIPs []HostIP) error {
 	return nil
 }
 
-// resolveHostnames resolves the given hostnames to their IPv4 addresses.
-func resolveHostnames(hosts []string) []HostIP {
+// containsHostEntry checks if a HostConfig is present in a list of HostConfigs.
+func containsHostEntry(list []HostConfig, item HostConfig) bool {
+	for _, a := range list {
+		if a.Name == item.Name && slices.Equal(a.Hostnames, item.Hostnames) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveHostnames resolves the hostnames to their corresponding IP addresses.
+func resolveHostnames(hosts []HostConfig) []HostIP {
 	var hostIPs []HostIP
 	for _, h := range hosts {
-		addrs, err := net.LookupIP(h)
-		if err != nil {
-			log.Printf("failed to resolve %s: %v", h, err)
-			continue
-		}
-		for _, a := range addrs {
-			if ipv4 := a.To4(); ipv4 != nil {
-				hostIPs = append(hostIPs, HostIP{Hostname: h, IP: ipv4})
+		for _, hostname := range h.Hostnames {
+			addrs, err := net.LookupIP(hostname)
+			if err != nil {
+				log.Printf("Failed to resolve %s: %v", hostname, err)
+				continue
+			}
+			for _, a := range addrs {
+				if ipv4 := a.To4(); ipv4 != nil {
+					hostIPs = append(hostIPs, HostIP{Name: h.Name, Hostname: hostname, IP: ipv4})
+				}
 			}
 		}
 	}
 	return hostIPs
 }
 
-// containsHostIP checks if a HostIP is in a list of HostIPs.
+// containsHostIP checks if a HostIP is present in a list of HostIPs.
 func containsHostIP(list []HostIP, item HostIP) bool {
 	for _, a := range list {
-		if a.IP.Equal(item.IP) && a.Hostname == item.Hostname {
+		if a.IP.Equal(item.IP) && a.Hostname == item.Hostname && a.Name == item.Name {
 			return true
 		}
 	}

@@ -11,7 +11,7 @@ It’s ideal for managing dynamic ACLs where customers or services are identifie
 * Periodically re-resolves all hostnames every 5 minutes
 * Detects and logs:
   * New hostnames added to the config
-  * Added and removed IP addresses (with corresponding hostname)
+  * Added and removed IP addresses per hostname
 * Updates nftables atomically using [google/nftables](https://github.com/google/nftables)
 * Skips nft updates when nothing changed
 
@@ -25,10 +25,11 @@ It’s ideal for managing dynamic ACLs where customers or services are identifie
 nft:
   table: filter
   set: customer_hosts
-hostnames:
-  - client1.example.com
-  - vpn.partner.net
-  - app.dynamicdns.org
+entries:
+  - name: VIP customer 42
+    hostname: client1.example.com
+  - name: VPN partnersite
+    hostname: vpn.partner.net
 ```
 
 ---
@@ -37,7 +38,7 @@ hostnames:
 
 ### Prerequisites
 
-* Go 1.22 or newer
+* Go 1.24 or newer
 * Linux system with nftables (`sudo apt install nftables`)
 * Appropriate privileges to modify nftables (usually `root`)
 
